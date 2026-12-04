@@ -6,13 +6,13 @@ Official PyTorch implementation of **TriEncoderCFMNet** (*TriEncoderCFMNet: A Tr
 
 `TriEncoderCFMNet` is an end-to-end multimodal segmentation network for automated landslide mapping from optical imagery, digital elevation models (DEMs), and derived morphometric/spectral context layers. The architecture combines:
 
-1. **Three Modality-Specific CNN Pyramids (`encoders/cnn_pyramid.py`):** Four-scale encoder pyramids (widths `[W, 2W, 4W, 8W]`, default `W = 48`) independently processing:
+1. **Three Modality-Specific CNN Pyramids (`encoders/cnn_pyramid.py`):** Three-scale encoder pyramids (widths `[W, 2W, 3W]` at strides `4`, `8`, `16`, default `W = 48`) independently processing:
    - RGB imagery (`stream_rgb`, 3 channels)
-   - Digital Elevation Model (`stream_dem`, 1 channel)
-   - Geomorphic / spectral context (`stream_ctx`, 6 channels on Landslide4Sense: `[R, G, B, NDVI, slope, DEM]`; 4 channels on Bijie: `[R, G, B, DEM]`)
-2. **Trimodal Gated Fusion (`encoders/multiscale_fusion.py`):** Learns spatially adaptive per-scale Softmax fusion weights conditioned on bottleneck context across all four pyramid scales.
+   - Digital Elevation Model (`stream_dem`, 1 channel; internally augments input with finite-difference Sobel slope magnitude)
+   - Geomorphic / spectral context (`stream_ctx`, 6 channels on Landslide4Sense: `[R, G, B, NDVI, B13, DEM]`; 4 channels on Bijie: `[R, G, B, DEM]`)
+2. **Trimodal Gated Fusion (`encoders/multiscale_fusion.py`):** Learns adaptive Softmax channel gates and depthwise spatial modulation $\gamma \in [0, 1]$ at each of the three pyramid levels.
 3. **Conditional Flow Matching + Auxiliary Segmentation Head (`decoders/velocity_unet.py`, `tri_cfm_net.py`):** Models continuous linear-interpolation velocity fields $v_\theta(x_t, t \mid c)$ in logit-space with $K = 6$ Euler ODE integration steps at inference, fused via residual combination (`flow_combine_scale = 0.5`) with an auxiliary convolutional decoder.
-4. **Geomorphology-Aware Composite Objective (`losses/`):** Combines Conditional Flow Matching MSE (`fm_weight=1.0`), Focal-Tversky + BCE + Dice segmentation loss (`tversky_alpha=0.6`, `tversky_beta=0.4`, `seg_weight=2.0`), DEM-gradient alignment regularisation (`geo_weight=0.15`), and temporal velocity smoothness (`vsmooth_weight=0.05`).
+4. **Geomorphology-Aware Composite Objective (`losses/`):** Combines Conditional Flow Matching MSE (`fm_weight=1.0`), Tversky segmentation loss (`tversky_alpha=0.6`, `tversky_beta=0.4`, `seg_weight=2.0`), DEM-gradient alignment regularisation (`geo_weight=0.15`), and temporal velocity smoothness (`vsmooth_weight=0.05`).
 
 ---
 
@@ -33,15 +33,15 @@ TriEncoderCFMNet/
     │   ├── datasets.py                        # L4STripleStreamDataset, BijieTripleStreamDataset, augmentations
     │   └── splits.py                          # Stratified L4S (70/20/10) & Bijie (70/20/10) splits
     ├── encoders/
-    │   ├── cnn_pyramid.py                     # 4-scale ResBlock CNN pyramid encoder
-    │   └── multiscale_fusion.py               # Trimodal Gated Fusion & MultiScaleFusion
+    │   ├── cnn_pyramid.py                     # 3-scale ResBlock CNN pyramid encoder
+    │   └── multiscale_fusion.py               # Trimodal Gated Fusion & MultiScaleFusionStack
     ├── decoders/
-    │   ├── time_embedding.py                  # Sinusoidal time embedding for flow matching
-    │   └── velocity_unet.py                   # Residual UNet velocity field + auxiliary conv head
+    │   ├── time_embedding.py                  # Time-conditioning MLP for flow matching
+    │   └── velocity_unet.py                   # FiLM-conditioned hourglass UNet velocity field
     ├── losses/
     │   ├── composite.py                       # TriCFMCompositeLoss
-    │   ├── geomorph.py                        # GeomorphAwareSegLoss (slope-alignment penalty)
-    │   └── tversky_module.py                  # Focal-Tversky segmentation loss
+    │   ├── geomorph.py                        # Geomorphological DEM-slope alignment penalty
+    │   └── tversky_module.py                  # Tversky segmentation loss
     ├── training/
     │   └── train.py                           # Unified training & validation CLI (AdamW + ReduceLROnPlateau)
     ├── eval/
@@ -155,26 +155,30 @@ python3 -m model_architecture_cfm_landseg.training.train \
 
 ### 2. Image-Level Landslide Presence Evaluation
 
-Compute image-level AUROC, AUPRC, optimal F1, sensitivity, specificity, and accuracy on the validation split:
+Compute image-level AUROC, AUPRC, optimal F1, sensitivity, specificity, and score-separation histograms across both validation splits:
 
 ```bash
 python3 -m model_architecture_cfm_landseg.eval.eval_landslide_presence \
-  --dataset landslide4sense \
-  --dataset_root /path/to/Landslide4Sense \
-  --checkpoint ./runs/l4s_tri_cfm/tri_cfm_l4s/checkpoint/best.pt \
-  --out_dir ./runs/l4s_presence
+  --bijie-root /path/to/Bijie \
+  --l4s-root /path/to/Landslide4Sense \
+  --bijie-checkpoint ./runs/bijie_tri_cfm/bijie/tri_cfm_bijie/checkpoint/best.pt \
+  --l4s-checkpoint ./runs/l4s_tri_cfm/landslide4sense/tri_cfm_l4s/checkpoint/best.pt \
+  --bijie-epoch 150 \
+  --l4s-epoch 200 \
+  --output-dir ./runs/presence_report
 ```
 
 ### 3. Export Qualitative Segmentation Masks & Probability Heatmaps
 
-Export RGB inputs, ground-truth masks, binary prediction masks, and continuous sigmoid probability heatmaps (`{stem}_heatmap.png`) from the validation split:
+Export RGB inputs, ground-truth masks, binary prediction masks, and continuous sigmoid probability heatmaps (`{stem}_heatmap.png`) from both validation splits:
 
 ```bash
 python3 -m model_architecture_cfm_landseg.eval.export_qualitative_segmentation_samples \
-  --dataset landslide4sense \
-  --dataset_root /path/to/Landslide4Sense \
-  --checkpoint ./runs/l4s_tri_cfm/tri_cfm_l4s/checkpoint/best.pt \
-  --out_dir ./runs/l4s_qualitative
+  --bijie-root /path/to/Bijie \
+  --l4s-root /path/to/Landslide4Sense \
+  --bijie-checkpoint ./runs/bijie_tri_cfm/bijie/tri_cfm_bijie/checkpoint/best.pt \
+  --l4s-checkpoint ./runs/l4s_tri_cfm/landslide4sense/tri_cfm_l4s/checkpoint/best.pt \
+  --output-dir ./runs/qualitative_export
 ```
 
 ---
