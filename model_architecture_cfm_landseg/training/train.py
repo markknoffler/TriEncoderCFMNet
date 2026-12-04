@@ -15,9 +15,9 @@ from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-_SAM = Path(__file__).resolve().parents[2]
-if str(_SAM) not in sys.path:
-    sys.path.insert(0, str(_SAM))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from model_architecture_cfm_landseg.data.datasets import AugmentTripleStream, BijieTripleStreamDataset, L4STripleStreamDataset
 from model_architecture_cfm_landseg.data.splits import build_bijie_split, build_l4s_split

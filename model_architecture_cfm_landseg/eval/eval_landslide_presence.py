@@ -2,7 +2,7 @@
 """
 Image-level landslide vs non-landslide evaluation for TriEncoderCFMNet.
 
-Loads the checkpoint at the best validation epoch (from ablation summary CSV),
+Loads the checkpoint at the best validation epoch (from checkpoint metadata or optional summary CSV),
 runs inference on the **same validation split** used during training, and writes:
 
   - Combined summary table (Bijie + Landslide4Sense in one CSV)
@@ -17,13 +17,11 @@ Landslide4Sense: validation tiles are all competition training chips; GT
 
 Run on your server (paths are examples):
 
-  python SAM/model_architecture_cfm_landseg/eval/eval_landslide_presence.py \\
+  python -m model_architecture_cfm_landseg.eval.eval_landslide_presence \\
     --bijie-root /path/to/Bijie-landslide-dataset \\
     --l4s-root /path/to/Landslide4Sense \\
-    --bijie-summary SAM/resources/results/bijie_ablation_report/bijie_best_validation_summary.csv \\
-    --l4s-summary SAM/resources/results/l4s_ablation_report/landslide4sense_best_validation_summary.csv \\
-    --bijie-run-dir SAM/runs/bijie/tri_encoder_cfm_v2 \\
-    --l4s-run-dir SAM/runs/landslide4sense/tri_encoder_cfm_v2
+    --bijie-checkpoint ./runs/bijie_tri_cfm/bijie/tri_cfm_bijie/checkpoint/best.pt \\
+    --l4s-checkpoint ./runs/l4s_tri_cfm/landslide4sense/tri_cfm_l4s/checkpoint/best.pt
 """
 
 from __future__ import annotations
@@ -42,13 +40,11 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 def _resolve_code_root() -> Path:
-    """Directory containing model_architecture_cfm_landseg, ablation_study, and runs."""
+    """Repository root directory containing model_architecture_cfm_landseg."""
     here = Path(__file__).resolve()
     for base in (here.parents[1], here.parents[2]):
-        if (base / "ablation_study" / "baseline_models").is_dir():
+        if (base / "pyproject.toml").is_file() or (base / "model_architecture_cfm_landseg" / "tri_cfm_net.py").is_file():
             return base
-        if (base.parent / "ablation_study" / "baseline_models").is_dir():
-            return base.parent
     return here.parents[2]
 
 
@@ -70,17 +66,11 @@ from model_architecture_cfm_landseg.data.datasets import BijieTripleStreamDatase
 from model_architecture_cfm_landseg.training.train import prep_batch_triplet
 from model_architecture_cfm_landseg.tri_cfm_net import TriEncoderCFMNet
 
-DEFAULT_MODEL_ID = "tri_encoder_cfm_v2"
+DEFAULT_MODEL_ID = "tri_encoder_cfm"
 
 
 def _default_results_root() -> Path:
-    for candidate in (
-        _CODE_ROOT / "resources" / "results" / "landslide_presence_report",
-        _CODE_ROOT.parent / "resources" / "results" / "landslide_presence_report",
-    ):
-        if candidate.parent.is_dir():
-            return candidate
-    return _CODE_ROOT / "resources" / "results" / "landslide_presence_report"
+    return _CODE_ROOT / "runs" / "landslide_presence_report"
 
 
 RESULTS_ROOT = _default_results_root()
@@ -111,7 +101,7 @@ def read_summary_best_epoch(summary_csv: Path, model_id: str) -> int:
     raise SystemExit(f"model_id={model_id!r} not found in {summary_csv}")
 
 
-def resolve_checkpoint(run_dir: Path, epoch: int, explicit: Optional[Path]) -> Path:
+def resolve_checkpoint(run_dir: Path, epoch: Optional[int], explicit: Optional[Path]) -> Path:
     if explicit is not None:
         p = explicit.expanduser().resolve()
         if not p.is_file():
@@ -122,18 +112,15 @@ def resolve_checkpoint(run_dir: Path, epoch: int, explicit: Optional[Path]) -> P
         ckpt_dir = run_dir / sub
         if not ckpt_dir.is_dir():
             continue
-        epoch_path = ckpt_dir / f"epoch_{epoch:04d}.pt"
-        if epoch_path.is_file():
-            return epoch_path
+        if epoch is not None and epoch > 0:
+            epoch_path = ckpt_dir / f"epoch_{epoch:04d}.pt"
+            if epoch_path.is_file():
+                return epoch_path
         best_path = ckpt_dir / "best.pt"
         if best_path.is_file():
-            print(
-                f"WARNING: {epoch_path} missing; using {best_path} "
-                f"(best-metric checkpoint, epoch inside file may differ from summary {epoch})."
-            )
             return best_path
     raise SystemExit(
-        f"No checkpoint under {run_dir}/checkpoint or {run_dir}/checkpoints for epoch {epoch}"
+        f"No checkpoint under {run_dir}/checkpoint or {run_dir}/checkpoints"
     )
 
 
@@ -517,15 +504,15 @@ def build_run_manifest(
     l4s_ckpt: Path,
     bijie_threshold: float,
     l4s_threshold: float,
-    bijie_summary: Path,
-    l4s_summary: Path,
+    bijie_summary: Optional[Path],
+    l4s_summary: Optional[Path],
 ) -> List[dict]:
     return [
         {
             "model_id": model_id,
             "dataset": "bijie",
             "best_epoch_summary_csv": bijie_epoch,
-            "summary_csv": str(bijie_summary),
+            "summary_csv": str(bijie_summary) if bijie_summary is not None else "",
             "checkpoint": str(bijie_ckpt),
             "prob_threshold": bijie_threshold,
         },
@@ -533,7 +520,7 @@ def build_run_manifest(
             "model_id": model_id,
             "dataset": "landslide4sense",
             "best_epoch_summary_csv": l4s_epoch,
-            "summary_csv": str(l4s_summary),
+            "summary_csv": str(l4s_summary) if l4s_summary is not None else "",
             "checkpoint": str(l4s_ckpt),
             "prob_threshold": l4s_threshold,
         },
@@ -545,18 +532,10 @@ def parse_args():
     p.add_argument("--model-id", type=str, default=DEFAULT_MODEL_ID)
     p.add_argument("--bijie-root", type=str, required=True, help="Bijie-landslide-dataset root")
     p.add_argument("--l4s-root", type=str, required=True, help="Landslide4Sense root (TrainData/img)")
-    p.add_argument(
-        "--bijie-summary",
-        type=Path,
-        default=_CODE_ROOT / "resources/results/bijie_ablation_report/bijie_best_validation_summary.csv",
-    )
-    p.add_argument(
-        "--l4s-summary",
-        type=Path,
-        default=_CODE_ROOT / "resources/results/l4s_ablation_report/landslide4sense_best_validation_summary.csv",
-    )
-    p.add_argument("--bijie-run-dir", type=Path, default=_CODE_ROOT / "runs/bijie/tri_encoder_cfm_v2")
-    p.add_argument("--l4s-run-dir", type=Path, default=_CODE_ROOT / "runs/landslide4sense/tri_encoder_cfm_v2")
+    p.add_argument("--bijie-summary", type=Path, default=None, help="Optional summary CSV with best_epoch")
+    p.add_argument("--l4s-summary", type=Path, default=None, help="Optional summary CSV with best_epoch")
+    p.add_argument("--bijie-run-dir", type=Path, default=_CODE_ROOT / "runs/bijie/tri_encoder_cfm")
+    p.add_argument("--l4s-run-dir", type=Path, default=_CODE_ROOT / "runs/landslide4sense/tri_encoder_cfm")
     p.add_argument("--bijie-checkpoint", type=Path, default=None)
     p.add_argument("--l4s-checkpoint", type=Path, default=None)
     p.add_argument("--output-dir", type=Path, default=RESULTS_ROOT)
@@ -582,11 +561,15 @@ def main():
     args = parse_args()
     device = torch.device(args.device if torch.cuda.is_available() or args.device == "cpu" else "cpu")
 
-    bijie_epoch = args.bijie_epoch if args.bijie_epoch > 0 else read_summary_best_epoch(args.bijie_summary, args.model_id)
-    l4s_epoch = args.l4s_epoch if args.l4s_epoch > 0 else read_summary_best_epoch(args.l4s_summary, args.model_id)
+    bijie_epoch_hint: Optional[int] = args.bijie_epoch if args.bijie_epoch > 0 else (
+        read_summary_best_epoch(args.bijie_summary, args.model_id) if args.bijie_summary is not None else None
+    )
+    l4s_epoch_hint: Optional[int] = args.l4s_epoch if args.l4s_epoch > 0 else (
+        read_summary_best_epoch(args.l4s_summary, args.model_id) if args.l4s_summary is not None else None
+    )
 
-    bijie_ckpt = resolve_checkpoint(args.bijie_run_dir, bijie_epoch, args.bijie_checkpoint)
-    l4s_ckpt = resolve_checkpoint(args.l4s_run_dir, l4s_epoch, args.l4s_checkpoint)
+    bijie_ckpt = resolve_checkpoint(args.bijie_run_dir, bijie_epoch_hint, args.bijie_checkpoint)
+    l4s_ckpt = resolve_checkpoint(args.l4s_run_dir, l4s_epoch_hint, args.l4s_checkpoint)
 
     out_dir = args.output_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -677,6 +660,9 @@ def main():
     write_image_csv(out_dir / "tri_encoder_presence_images_bijie.csv", bijie_records)
     write_image_csv(out_dir / "tri_encoder_presence_images_l4s.csv", l4s_records)
 
+    bijie_epoch = bijie_epoch_hint if bijie_epoch_hint is not None else int(bijie_state.get("epoch", 0))
+    l4s_epoch = l4s_epoch_hint if l4s_epoch_hint is not None else int(l4s_state.get("epoch", 0))
+
     table_rows = build_combined_table_rows(
         bijie_records,
         l4s_records,
@@ -695,8 +681,8 @@ def main():
         l4s_ckpt=l4s_ckpt,
         bijie_threshold=threshold_b,
         l4s_threshold=threshold_l,
-        bijie_summary=args.bijie_summary.resolve(),
-        l4s_summary=args.l4s_summary.resolve(),
+        bijie_summary=args.bijie_summary.resolve() if args.bijie_summary is not None else None,
+        l4s_summary=args.l4s_summary.resolve() if args.l4s_summary is not None else None,
     )
 
     write_summary_csv(out_dir / "tri_encoder_presence_combined_table.csv", table_rows)

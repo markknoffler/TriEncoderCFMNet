@@ -2,7 +2,7 @@
 """
 Export qualitative segmentation samples: RGB image + GT mask + predicted mask.
 
-Uses TriEncoderCFMNet checkpoints (default: runs/*/tri_encoder_cfm_v2/checkpoint/best.pt).
+Uses TriEncoderCFMNet checkpoints (default: runs/*/tri_encoder_cfm/checkpoint/best.pt).
 
 Three folders, 11 samples each (default):
   bijie_landslide/       — Bijie landslide/ tiles (GT masks present)
@@ -231,7 +231,7 @@ def parse_args():
     p.add_argument(
         "--output-dir",
         type=Path,
-        default=_CODE_ROOT / "paper_submission_bundle/qualitative_segmentation_11",
+        default=_REPO / "runs/qualitative_segmentation",
     )
     p.add_argument("--num-samples", type=int, default=11)
     p.add_argument("--seed", type=int, default=42)
@@ -256,9 +256,9 @@ def main():
     out = args.output_dir.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
 
-    bijie_ckpt = args.bijie_checkpoint or (_REPO / "runs/bijie/tri_encoder_cfm_v2/checkpoint/best.pt")
+    bijie_ckpt = args.bijie_checkpoint or (_REPO / "runs/bijie/tri_encoder_cfm/checkpoint/best.pt")
     l4s_ckpt = args.l4s_checkpoint or (
-        _REPO / "runs/landslide4sense/tri_encoder_cfm_v2/checkpoint/best.pt"
+        _REPO / "runs/landslide4sense/tri_encoder_cfm/checkpoint/best.pt"
     )
     if not bijie_ckpt.is_file():
         raise SystemExit(f"Bijie checkpoint not found: {bijie_ckpt}")
